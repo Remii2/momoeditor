@@ -5,3 +5,7 @@ build/
 dist/
 *.spec
 old/
+
+# 手元だけで使うもの
+DEVELOPMENT.md
+起動.bat
