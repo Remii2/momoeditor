@@ -15,6 +15,9 @@ DEFAULT_SETTINGS = {
     "tab_size": 4,
     "sidebar": True,
     "glass": "normal",
+    "update_check": True,
+    "last_update_check": 0,
+    "skip_version": "",
 }
 
 

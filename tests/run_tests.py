@@ -28,6 +28,10 @@ from momoeditor.editor import CodeEditor  # noqa: E402
 from momoeditor.highlighter import LANGS, detect_lang  # noqa: E402
 from momoeditor.mainwindow import MainWindow  # noqa: E402
 from momoeditor.theme import DARK, LIGHT  # noqa: E402
+from momoeditor import updater  # noqa: E402
+
+# テスト中は、本物の GitHub にアップデートを問い合わせない
+MainWindow._auto_check_update = lambda self: None
 
 TMP = tempfile.mkdtemp(prefix="momo-tests-")
 # GitHub のサーバーなどは遅いことがあるので、速さの基準をゆるめる
@@ -903,6 +907,218 @@ def typing_with_find_open_is_fast():
         app.processEvents()
     per = (time.time() - t) / 20 * 1000
     assert per < 20 * SLOW, "検索バーを開いたまま打つと 1 文字 {:.0f} ms".format(per)
+    close_window(w)
+
+
+# =====================================================================
+# パス表示・タブの右クリック・透明度ボタン
+# =====================================================================
+@test
+def path_bar_shows_current_file():
+    w = new_window()
+    assert not w.pathbar.isVisible(), "タブがないのにパスが出ている"
+    p = write("pathbar.txt", b"x")
+    w.open_path(p)
+    assert w.pathbar.isVisible() and os.path.samefile(w.pathbar.path(), p)
+    t = w.new_tab()
+    assert w.pathbar.path() == "" and "まだ保存していません" in w.pathbar.label.text()
+    t.editor.insertPlainText("y")
+    ANSWERS["save_as"] = path("pathbar2.txt")
+    w.save_as(t)
+    ANSWERS["save_as"] = None
+    assert os.path.samefile(w.pathbar.path(), path("pathbar2.txt"))
+    w.copy_path()
+    assert os.path.samefile(QApplication.clipboard().text(), path("pathbar2.txt"))
+    close_window(w)
+
+
+def three_tabs(w):
+    return [w.open_path(write("ct{}.txt".format(i), b"x")) for i in range(4)]
+
+
+@test
+def close_other_right_saved_and_all_tabs():
+    w = new_window()
+    a, b, c, d = three_tabs(w)
+    w.close_tabs([t for t in w.tabs if t is not b])
+    assert w.tabs == [b]
+    a, c, d = (w.open_path(path("ct0.txt")), w.open_path(path("ct2.txt")), w.open_path(path("ct3.txt")))
+    w.close_tabs(w.tabs[w.tabs.index(a) + 1:])
+    assert w.tabs == [b, a], [t.name for t in w.tabs]
+    a.editor.insertPlainText("dirty")
+    w.close_tabs([t for t in w.tabs if not t.modified])
+    assert w.tabs == [a]
+    ANSWERS["close"] = "cancel"
+    w.new_tab()
+    assert not w.close_tabs(list(w.tabs)), "キャンセルしたのに閉じ続けた"
+    assert a in w.tabs
+    ANSWERS["close"] = "discard"
+    assert w.close_tabs(list(w.tabs)) and not w.tabs
+    close_window(w)
+
+
+@test
+def glass_button_and_menu_stay_in_sync():
+    w = new_window()
+    menu_items = [a.text() for a in w.btn_glass.menu().actions()]
+    assert menu_items == ["しっかり", "ふつう", "すけすけ"], menu_items
+    w.glass_actions["clear"].trigger()
+    assert w.settings["glass"] == "clear" and w.glass_actions["clear"].isChecked()
+    w.set_glass("normal")
+    assert w.glass_actions["normal"].isChecked()
+    close_window(w)
+
+
+# =====================================================================
+# アップデート
+# =====================================================================
+@test
+def version_compare():
+    assert updater.parse_version("v0.2.10") == (0, 2, 10)
+    assert updater.is_newer("0.2.0", "0.1.9")
+    assert updater.is_newer("v0.1.10", "0.1.9")
+    assert updater.is_newer("1.0", "0.9.9")
+    assert not updater.is_newer("0.1.0", "0.1.0")
+    assert not updater.is_newer("0.1", "0.1.0")
+    assert not updater.is_newer("0.0.9", "0.1.0")
+    assert not updater.is_newer("garbage", "0.1.0")
+
+
+def fake_release(version, data=None, digest=True, prerelease=False):
+    """手元のファイルで、GitHub の Releases の返事をまねる。"""
+    import hashlib, json
+    from PySide6.QtCore import QUrl
+    data = data if data is not None else b"MZ fake installer " + version.encode()
+    exe = write("momoeditor-setup-{}.exe".format(version), data)
+    body = {
+        "tag_name": "v" + version, "draft": False, "prerelease": prerelease,
+        "body": "新しい機能 ♡", "html_url": "https://example.invalid/release",
+        "assets": [
+            {"name": "other.zip", "browser_download_url": "x", "size": 1},
+            {"name": os.path.basename(exe), "size": len(data),
+             "browser_download_url": QUrl.fromLocalFile(exe).toString(),
+             "digest": ("sha256:" + hashlib.sha256(data).hexdigest()) if digest else None},
+        ],
+    }
+    j = write("latest-{}.json".format(version), json.dumps(body).encode("utf-8"))
+    return QUrl.fromLocalFile(j).toString(), exe
+
+
+def run_check(url, current="0.1.0"):
+    u = updater.Updater(current, latest_url=url)
+    box = {}
+    u.checked.connect(lambda info: box.setdefault("info", info))
+    u.check_failed.connect(lambda msg: box.setdefault("error", msg))
+    u.check()
+    end = time.time() + 5
+    while not box and time.time() < end:
+        wait(20)
+    return u, box
+
+
+@test
+def update_check_finds_newer_version():
+    url, _ = fake_release("0.9.0")
+    _, box = run_check(url)
+    info = box.get("info")
+    assert info and info["version"] == "0.9.0" and info["name"] == "momoeditor-setup-0.9.0.exe", box
+    assert len(info["sha256"]) == 64
+
+
+@test
+def update_check_ignores_same_old_and_prerelease():
+    url, _ = fake_release("0.1.0")
+    assert run_check(url)[1].get("info", "x") is None
+    url, _ = fake_release("0.0.5")
+    assert run_check(url)[1].get("info", "x") is None
+    url, _ = fake_release("0.9.1", prerelease=True)
+    assert run_check(url)[1].get("info", "x") is None
+
+
+@test
+def update_check_failure_is_reported():
+    from PySide6.QtCore import QUrl
+    _, box = run_check(QUrl.fromLocalFile(path("no-such.json")).toString())
+    assert "error" in box, box
+
+
+def run_download(info):
+    u = updater.Updater("0.1.0")
+    box = {}
+    u.downloaded.connect(lambda p: box.setdefault("path", p))
+    u.download_failed.connect(lambda m: box.setdefault("error", m))
+    u.download(info)
+    end = time.time() + 5
+    while not box and time.time() < end:
+        wait(20)
+    return box
+
+
+@test
+def update_download_verifies_sha256():
+    data = os.urandom(300_000)
+    url, exe = fake_release("0.9.2", data=data)
+    info = run_check(url)[1]["info"]
+    box = run_download(info)
+    assert "path" in box, box
+    assert open(box["path"], "rb").read() == data
+    os.remove(box["path"])
+    # 指紋がちがう (すり替えられた) ときは中止して、ファイルも残さない
+    info = dict(info, sha256="0" * 64)
+    box = run_download(info)
+    assert "error" in box and "本物" in box["error"], box
+    assert not os.path.exists(os.path.join(os.path.dirname(box.get("path", exe)), info["name"] + ".part"))
+    # 指紋が公開されていないときも中止する
+    box = run_download(dict(info, sha256=""))
+    assert "error" in box, box
+
+
+@test
+def update_download_cancel_is_silent():
+    url, _ = fake_release("0.9.3", data=os.urandom(2_000_000))
+    info = run_check(url)[1]["info"]
+    u = updater.Updater("0.1.0")
+    box = {}
+    u.downloaded.connect(lambda p: box.setdefault("path", p))
+    u.download_failed.connect(lambda m: box.setdefault("error", m))
+    u.download(info)
+    u.cancel()
+    wait(300)
+    assert not box, "やめたのにエラーや完了が知らされた: {}".format(box)
+    part = os.path.join(updater.download_folder(), info["name"] + ".part")
+    assert not os.path.exists(part), "途中のファイルが残っている"
+
+
+@test
+def update_downloads_are_cleaned_up():
+    folder = updater.download_folder()
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, "momoeditor-setup-0.0.1.exe"), "wb") as f:
+        f.write(b"old")
+    updater.cleanup_downloads()
+    assert not os.path.exists(folder), os.listdir(folder)
+    updater.cleanup_downloads()  # 2回目も落ちない
+
+
+@test
+def update_installer_arguments():
+    args = updater.Updater.install_args()
+    assert "/SILENT" in args and "/UPDATE=1" in args and "/VERYSILENT" not in args
+
+
+@test
+def update_badge_and_skip():
+    w = new_window()
+    info = {"version": "9.9.9", "notes": "", "page": "x", "name": "a.exe", "url": "x", "size": 1, "sha256": "a"}
+    w._manual_check = False
+    w._update_checked(info)
+    assert w.st_update.isVisible() and "9.9.9" in w.st_update.text()
+    assert w.settings["last_update_check"] > 0
+    w.settings["skip_version"] = "9.9.9"
+    w.st_update.hide()
+    w._update_checked(info)
+    assert not w.st_update.isVisible(), "スキップしたバージョンを知らせている"
+    w.settings["skip_version"] = ""
     close_window(w)
 
 

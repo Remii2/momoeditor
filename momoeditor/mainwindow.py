@@ -1,9 +1,13 @@
 """momoeditor のメイン画面。"""
 
 import os
+import subprocess
+import sys
+import time
 
-from PySide6.QtCore import QByteArray, QEvent, QFileSystemWatcher, QPoint, Qt, QTimer
-from PySide6.QtGui import QAction, QActionGroup, QFont, QIcon, QKeySequence, QPixmap
+from PySide6.QtCore import QByteArray, QEvent, QFileSystemWatcher, QPoint, Qt, QTimer, QUrl
+from PySide6.QtGui import (QAction, QActionGroup, QDesktopServices, QFont, QIcon, QKeySequence,
+                           QPixmap)
 from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QInputDialog, QLabel,
                                QMainWindow, QMenu, QMessageBox, QPushButton, QSplitter,
                                QStackedWidget, QTabBar, QToolButton, QVBoxLayout, QWidget)
@@ -13,13 +17,15 @@ from .editor import CodeEditor
 from .fileio import ENCODINGS, EOLS, FileError, read_text, write_text
 from .glass import Backdrop, GlassPanel, Toast, apply_backdrop, backdrop_supported
 from .highlighter import LANGS, detect_lang
-from .panels import FindBar, Sidebar, Welcome, chip
+from .panels import FindBar, PathBar, Sidebar, Welcome, chip
 from .theme import (DEFAULT_GLASS, EDITOR_FONTS, GLASS_LEVELS, LOGO_FONTS, THEMES, stylesheet,
                     with_glass)
+from .updater import Updater, cleanup_downloads, is_installed_app
 
 MAX_RECENT = 15
 BIG_CHARS = 1_500_000
 BIG_LINES = 20_000
+UPDATE_INTERVAL = 6 * 60 * 60  # 自動のアップデート確認は 6 時間に 1 回まで
 
 
 def make_menu(title="", parent=None):
@@ -81,12 +87,23 @@ class MainWindow(QMainWindow):
         # 検索バーを開いたまま打っているときは、打ち終わってから一致を探し直す
         self.find_timer = QTimer(self, singleShot=True, interval=180, timeout=self._find_changed)
 
+        self.updater = Updater(__version__, self)
+        self.updater.checked.connect(self._update_checked)
+        self.updater.check_failed.connect(self._update_check_failed)
+        self.updater.progress.connect(self._update_progress)
+        self.updater.downloaded.connect(self._update_downloaded)
+        self.updater.download_failed.connect(self._update_download_failed)
+        self.update_info = None
+        self._manual_check = False
+
         self.apply_theme()
         self._restore(data)
         for f in files:
             self.open_path(f)
         self._update_empty()
         QApplication.instance().applicationStateChanged.connect(self._app_state_changed)
+        QTimer.singleShot(3000, self._auto_check_update)
+        QTimer.singleShot(15000, cleanup_downloads)
 
     # =========================================================
     # 画面づくり
@@ -132,6 +149,8 @@ class MainWindow(QMainWindow):
         self.tabbar.tabCloseRequested.connect(self.close_tab)
         self.tabbar.tabMoved.connect(self._tab_moved)
         self.tabbar.installEventFilter(self)
+        self.tabbar.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tabbar.customContextMenuRequested.connect(self._tab_menu)
         tab_holder = QWidget()
         th = QHBoxLayout(tab_holder)
         th.setContentsMargins(0, 0, 0, 0)
@@ -149,13 +168,16 @@ class MainWindow(QMainWindow):
         self.btn_find = chip("🔍", "検索 (Ctrl+F)")
         self.btn_side = chip("📁", "ファイル一覧 (Ctrl+B)", checkable=True)
         self.btn_theme = chip("🌙", "ライト / ダーク切り替え")
+        self.btn_glass = chip("💧 透明度", "ガラスの透明度を選ぶ")
+        self.btn_glass.setPopupMode(QToolButton.InstantPopup)
         self.btn_menu = chip("☰", "メニュー")
         self.btn_open.clicked.connect(self.open_dialog)
         self.btn_save.clicked.connect(lambda: self.save())
         self.btn_find.clicked.connect(lambda: self.open_find(False))
         self.btn_side.toggled.connect(self.set_sidebar_visible)
         self.btn_theme.clicked.connect(self.toggle_theme)
-        for b in (self.btn_open, self.btn_save, self.btn_find, self.btn_side, self.btn_theme, self.btn_menu):
+        for b in (self.btn_open, self.btn_save, self.btn_find, self.btn_side, self.btn_glass,
+                  self.btn_theme, self.btn_menu):
             top.addWidget(b)
         root.addWidget(self.top)
 
@@ -175,6 +197,11 @@ class MainWindow(QMainWindow):
         self.editor_panel = GlassPanel(self.theme, radius=22, solid=True)
         el = QVBoxLayout(self.editor_panel)
         el.setContentsMargins(6, 8, 6, 8)
+        el.setSpacing(0)
+        self.pathbar = PathBar()
+        self.pathbar.copy_requested.connect(lambda: self.copy_path())
+        self.pathbar.reveal_requested.connect(lambda: self.reveal_in_explorer())
+        el.addWidget(self.pathbar)
         self.stack = QStackedWidget()
         self.welcome = Welcome(os.path.join(self.resources, "icon-512.png"), LOGO_FONTS, __version__)
         self.welcome.new_clicked.connect(lambda: self.new_tab())
@@ -216,6 +243,15 @@ class MainWindow(QMainWindow):
         self.st_wrap = self._flat("", "折り返し (Alt+Z)")
         self.st_auto = self._flat("", "自動保存")
         self.st_zoom = self._flat("", "文字の大きさ (クリックで元に戻す)")
+        self.st_update = QPushButton("")
+        self.st_update.setObjectName("pop")
+        self.st_update.setCursor(Qt.PointingHandCursor)
+        self.st_update.setFocusPolicy(Qt.NoFocus)
+        self.st_update.setStyleSheet("QPushButton#pop { padding: 2px 12px; min-height: 16px; border-radius: 11px; }")
+        self.st_update.clicked.connect(self._update_clicked)
+        self.st_update.hide()
+        st.addWidget(self.st_update)
+        st.addSpacing(6)
         self.st_lang.clicked.connect(self._lang_menu)
         self.st_enc.clicked.connect(self._encoding_menu)
         self.st_eol.clicked.connect(self._eol_menu)
@@ -259,6 +295,12 @@ class MainWindow(QMainWindow):
         self.a_save_all = A("すべて保存", self.save_all, "Ctrl+K, S")
         self.a_close = A("タブを閉じる", lambda: self.close_tab(self.tabbar.currentIndex()), ["Ctrl+W", "Ctrl+F4"])
         self.a_reopen = A("閉じたタブを開き直す", self.reopen_closed, "Ctrl+Shift+T")
+        self.a_close_all = A("すべてのタブを閉じる", lambda: self.close_tabs(list(self.tabs)), "Ctrl+K, W")
+        self.a_copy_path = A("ファイルのパスをコピー", lambda: self.copy_path(), "Ctrl+K, P")
+        self.a_reveal = A("エクスプローラーで表示", lambda: self.reveal_in_explorer(), "Ctrl+K, R")
+        self.a_check_update = A("アップデートを確認", lambda: self.check_update(manual=True))
+        self.a_auto_update = A("起動時にアップデートを確認する", self.toggle_update_check, checkable=True)
+        self.a_auto_update.setChecked(bool(self.settings.get("update_check", True)))
         self.a_next = A("次のタブ", lambda: self.cycle_tab(1), ["Ctrl+Tab", "Ctrl+PgDown"])
         self.a_prev = A("前のタブ", lambda: self.cycle_tab(-1), ["Ctrl+Shift+Tab", "Ctrl+PgUp"])
         self.a_quit = A("終了", self.close, "Ctrl+Q")
@@ -285,7 +327,8 @@ class MainWindow(QMainWindow):
         menu = make_menu("", self)
         fm = make_menu("ファイル", menu)
         for a in (self.a_new, self.a_open, self.a_folder, None, self.a_save, self.a_save_as,
-                  self.a_save_all, None, self.a_close, self.a_reopen, None, self.a_quit):
+                  self.a_save_all, None, self.a_close, self.a_close_all, self.a_reopen, None,
+                  self.a_copy_path, self.a_reveal, None, self.a_quit):
             fm.addSeparator() if a is None else fm.addAction(a)
         em = make_menu("編集", menu)
         for a in (self.a_find, self.a_replace, self.a_find_next, self.a_find_prev, None, self.a_goto,
@@ -305,6 +348,7 @@ class MainWindow(QMainWindow):
             font_menu.addAction(a)
         vm.addMenu(font_menu)
         glass_menu = make_menu("透明度", vm)
+        self.glass_actions = {}
         grp3 = QActionGroup(self)
         for key, (label, _k, _kb) in GLASS_LEVELS.items():
             a = QAction(label, self, checkable=True)
@@ -312,7 +356,13 @@ class MainWindow(QMainWindow):
             a.triggered.connect(lambda _=False, k=key: self.set_glass(k))
             grp3.addAction(a)
             glass_menu.addAction(a)
+            self.glass_actions[key] = a
         vm.addMenu(glass_menu)
+        # 上のバーの「💧 透明度」ボタンからも、同じ選択肢を選べる
+        top_glass = make_menu("", self)
+        for a in self.glass_actions.values():
+            top_glass.addAction(a)
+        self.btn_glass.setMenu(top_glass)
         tab_menu = make_menu("タブの幅", vm)
         grp2 = QActionGroup(self)
         for n in (2, 4, 8):
@@ -328,6 +378,9 @@ class MainWindow(QMainWindow):
         menu.addMenu(em)
         menu.addMenu(vm)
         menu.addMenu(sm)
+        menu.addSeparator()
+        menu.addAction(self.a_check_update)
+        menu.addAction(self.a_auto_update)
         menu.addSeparator()
         about = QAction("momoeditor について", self)
         about.triggered.connect(self._about)
@@ -349,6 +402,7 @@ class MainWindow(QMainWindow):
             tab.editor.set_theme(t)
         self.toast.set_theme(t)
         self.welcome.set_accent(t.line_number_current)
+        self.pathbar.set_color(t.line_number)
         self.logo.setText('<span style="color:{}">momo</span><span style="color:{}">editor</span>'.format(
             t.accent, t.ink))
         self.btn_theme.setText("☀" if t.dark else "🌙")
@@ -379,6 +433,9 @@ class MainWindow(QMainWindow):
         self.settings["glass"] = level if level in GLASS_LEVELS else DEFAULT_GLASS
         self.theme = self._make_theme()
         self.apply_theme()
+        a = getattr(self, "glass_actions", {}).get(self.settings["glass"])
+        if a and not a.isChecked():
+            a.setChecked(True)
         self._schedule_session()
 
     def _editor_font(self):
@@ -485,6 +542,7 @@ class MainWindow(QMainWindow):
         self.tabbar.setTabToolTip(i, tab.path or "まだ保存していません")
         if tab is self.current():
             self._update_title()
+            self._update_pathbar()
 
     def _tab_changed(self, i):
         tab = self.current()
@@ -495,6 +553,7 @@ class MainWindow(QMainWindow):
             if self.findbar.isVisible():
                 self._find_changed()
         self._update_title()
+        self._update_pathbar()
         self._update_status()
         self._schedule_session()
 
@@ -540,6 +599,57 @@ class MainWindow(QMainWindow):
         self._schedule_session()
         return True
 
+    def close_tabs(self, tabs):
+        """いくつかのタブをまとめて閉じる。保存の確認で「キャンセル」したら、そこでやめる。"""
+        for tab in list(tabs):
+            if tab in self.tabs and not self.close_tab(self.tabs.index(tab)):
+                return False
+        return True
+
+    def _tab_menu(self, pos):
+        i = self.tabbar.tabAt(pos)
+        if i < 0:
+            return
+        tab = self.tabs[i]
+        m = make_menu("", self)
+        m.addAction("閉じる", lambda: self.close_tab(self.tabs.index(tab)) if tab in self.tabs else None)
+        a = m.addAction("ほかのタブを閉じる", lambda: self.close_tabs([t for t in self.tabs if t is not tab]))
+        a.setEnabled(len(self.tabs) > 1)
+        a = m.addAction("右側のタブを閉じる",
+                        lambda: self.close_tabs(self.tabs[self.tabs.index(tab) + 1:] if tab in self.tabs else []))
+        a.setEnabled(i < len(self.tabs) - 1)
+        a = m.addAction("保存済みのタブを閉じる", lambda: self.close_tabs([t for t in self.tabs if not t.modified]))
+        a.setEnabled(any(not t.modified for t in self.tabs))
+        m.addAction("すべてのタブを閉じる", lambda: self.close_tabs(list(self.tabs)))
+        m.addSeparator()
+        a = m.addAction("📋 パスをコピー", lambda: self.copy_path(tab))
+        a.setEnabled(bool(tab.path))
+        a = m.addAction("📂 エクスプローラーで表示", lambda: self.reveal_in_explorer(tab))
+        a.setEnabled(bool(tab.path))
+        m.exec(self.tabbar.mapToGlobal(pos))
+        m.deleteLater()
+
+    def copy_path(self, tab=None):
+        tab = tab or self.current()
+        if tab and tab.path:
+            QApplication.clipboard().setText(tab.path)
+            self.toast.show_message("パスをコピーしました ♡")
+
+    def reveal_in_explorer(self, tab=None):
+        tab = tab or self.current()
+        if not tab or not tab.path:
+            return
+        if sys.platform == "win32" and os.path.exists(tab.path):
+            subprocess.Popen('explorer /select,"{}"'.format(os.path.normpath(tab.path)))
+        else:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.dirname(tab.path)))
+
+    def _update_pathbar(self):
+        tab = self.current()
+        self.pathbar.setVisible(tab is not None)
+        if tab:
+            self.pathbar.set_path(tab.path or "", "{} (まだ保存していません)".format(tab.name))
+
     def reopen_closed(self):
         while self.closed_paths:
             p = self.closed_paths.pop()
@@ -556,6 +666,7 @@ class MainWindow(QMainWindow):
         for b in (self.btn_save, self.btn_find):
             b.setEnabled(not empty)
         self._update_title()
+        self._update_pathbar()
         self._update_status()
 
     def _update_title(self):
@@ -800,7 +911,9 @@ class MainWindow(QMainWindow):
         fb.adjustSize()
         w = min(fb.sizeHint().width(), self.editor_panel.width() - 24)
         fb.resize(w, fb.sizeHint().height())
-        fb.move(self.editor_panel.width() - w - 14, 10)
+        # パスの表示に重ならないように、その下に置く
+        top = self.pathbar.geometry().bottom() + 6 if self.pathbar.isVisible() else 10
+        fb.move(self.editor_panel.width() - w - 14, top)
 
     def go_to_line(self):
         tab = self.current()
@@ -921,6 +1034,107 @@ class MainWindow(QMainWindow):
                           "Python と PySide6 (Qt) で作られています。".format(__version__))
 
     # =========================================================
+    # アップデート
+    # =========================================================
+    def toggle_update_check(self):
+        self.settings["update_check"] = not self.settings.get("update_check", True)
+        self.a_auto_update.setChecked(self.settings["update_check"])
+        self.toast.show_message("起動時のアップデート確認を{}にしました".format(
+            "オン" if self.settings["update_check"] else "オフ"))
+        self._schedule_session()
+
+    def _auto_check_update(self):
+        if getattr(self, "_closed", False) or not self.settings.get("update_check", True):
+            return
+        last = float(self.settings.get("last_update_check", 0) or 0)
+        if time.time() - last < UPDATE_INTERVAL:
+            return
+        self.check_update(manual=False)
+
+    def check_update(self, manual=False):
+        self._manual_check = manual
+        if manual:
+            self.toast.show_message("アップデートを確認しています…")
+        self.updater.check()
+
+    def _update_checked(self, info):
+        self.settings["last_update_check"] = time.time()
+        self._schedule_session()
+        if info is None:
+            if self._manual_check:
+                self.toast.show_message("最新版を使っています ♡ (v{})".format(__version__))
+            return
+        if not self._manual_check and self.settings.get("skip_version") == info["version"]:
+            return
+        self.update_info = info
+        self.st_update.setText("🎁 v{} に更新".format(info["version"]))
+        self.st_update.setEnabled(True)
+        self.st_update.show()
+        if self._manual_check:
+            self._update_clicked()
+        else:
+            self.toast.show_message("新しいバージョン v{} があります ♡ (右下から更新できます)".format(
+                info["version"]), 4000)
+
+    def _update_check_failed(self, message):
+        if self._manual_check:
+            QMessageBox.information(
+                self, "momoeditor",
+                "アップデートを確認できませんでした。\nインターネットにつながっているか確かめてください。\n\n({})".format(message))
+
+    def _update_clicked(self):
+        info = self.update_info
+        if not info:
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle("momoeditor のアップデート")
+        box.setIcon(QMessageBox.Information)
+        box.setText("新しいバージョン v{} があります (今は v{})。".format(info["version"], __version__))
+        notes = "\n".join(info["notes"].splitlines()[:12])
+        installed = is_installed_app()
+        detail = ("更新すると、momoeditor をいったん閉じて新しいバージョンに入れ替え、自動で開き直します。\n"
+                  "開いていたタブや、保存していない内容もそのまま残ります。" if installed else
+                  "ソースから動かしているので、ダウンロードページを開きます。")
+        box.setInformativeText((notes + "\n\n" if notes else "") + detail)
+        b_update = box.addButton("更新する" if installed else "ダウンロードページを開く", QMessageBox.AcceptRole)
+        box.addButton("あとで", QMessageBox.RejectRole)
+        b_skip = box.addButton("このバージョンはスキップ", QMessageBox.ActionRole)
+        box.setDefaultButton(b_update)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is b_skip:
+            self.settings["skip_version"] = info["version"]
+            self.st_update.hide()
+            self._schedule_session()
+            return
+        if clicked is not b_update:
+            return
+        if not installed:
+            QDesktopServices.openUrl(QUrl(info["page"]))
+            return
+        self.st_update.setEnabled(False)
+        self.st_update.setText("ダウンロード中… 0%")
+        self.updater.download(info)
+
+    def _update_progress(self, got, total):
+        if total > 0:
+            self.st_update.setText("ダウンロード中… {}%".format(got * 100 // total))
+
+    def _update_downloaded(self, path):
+        self.st_update.setText("インストールしています…")
+        if Updater.start_installer(path):
+            # インストーラーが入れ替えられるように閉じる (内容は前回の続きとして残る)
+            self.close()
+        else:
+            self._update_download_failed("インストーラーを起動できませんでした")
+
+    def _update_download_failed(self, message):
+        if self.update_info:
+            self.st_update.setText("🎁 v{} に更新".format(self.update_info["version"]))
+        self.st_update.setEnabled(True)
+        QMessageBox.warning(self, "momoeditor", "アップデートできませんでした。\n{}".format(message))
+
+    # =========================================================
     # イベント
     # =========================================================
     def _text_changed(self, tab):
@@ -967,6 +1181,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         # 保存していない内容も含めて覚えておき、次に開いたときに元に戻す
         self.autosave()
+        self.updater.cancel()
         self.session_timer.stop()
         self.autosave_timer.stop()
         self.find_timer.stop()

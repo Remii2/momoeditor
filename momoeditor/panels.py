@@ -245,6 +245,63 @@ class Sidebar(QWidget):
             self.open_file.emit(path)
 
 
+class PathBar(QWidget):
+    """エディタの上に、開いているファイルの場所を表示する。クリックでメニュー。"""
+
+    copy_requested = Signal()
+    reveal_requested = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(14, 2, 10, 4)
+        lay.setSpacing(6)
+        self.icon = QLabel("📄")
+        self.label = QLabel("")
+        self.label.setCursor(Qt.PointingHandCursor)
+        self.label.setTextInteractionFlags(Qt.NoTextInteraction)
+        self.label.setMinimumWidth(40)
+        self.label.mousePressEvent = self._clicked
+        lay.addWidget(self.icon)
+        lay.addWidget(self.label, 1)
+        self._path = ""
+        self._placeholder = ""
+
+    def set_color(self, color):
+        self.label.setStyleSheet("color: {};".format(color))
+
+    def set_path(self, path, placeholder=""):
+        self._path = path or ""
+        self._placeholder = placeholder
+        self.icon.setText("📄" if path else "📝")
+        self.label.setToolTip((path + "\nクリックでコピーやフォルダを開けます") if path else "")
+        self._elide()
+
+    def path(self):
+        return self._path
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._elide()
+
+    def _elide(self):
+        text = self._path or self._placeholder
+        width = max(40, self.label.width())
+        self.label.setText(self.label.fontMetrics().elidedText(text, Qt.ElideMiddle, width))
+
+    def _clicked(self, event):
+        if not self._path:
+            return
+        from PySide6.QtWidgets import QMenu
+        m = QMenu(self)
+        m.setAttribute(Qt.WA_TranslucentBackground)
+        m.setWindowFlags(m.windowFlags() | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+        m.addAction("📋 パスをコピー", self.copy_requested.emit)
+        m.addAction("📂 エクスプローラーで表示", self.reveal_requested.emit)
+        m.exec(self.label.mapToGlobal(self.label.rect().bottomLeft()))
+        m.deleteLater()
+
+
 class Welcome(QWidget):
     """タブが1つもないときの画面。"""
 
