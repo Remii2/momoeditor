@@ -50,6 +50,7 @@ momoeditor は起動したときに、GitHub に新しいバージョンがあ�
 | Ctrl+N / Ctrl+T | 新しいタブ |
 | Ctrl+O | ファイルを開く |
 | Ctrl+K → Ctrl+O | フォルダを開く |
+| Ctrl+K → F | フォルダを閉じる |
 | Ctrl+S / Ctrl+Shift+S | 保存 / 名前を付けて保存 |
 | Ctrl+W | タブを閉じる |
 | Ctrl+K → W | すべてのタブを閉じる |

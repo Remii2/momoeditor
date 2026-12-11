@@ -141,6 +141,7 @@ class Sidebar(QWidget):
 
     open_file = Signal(str)
     open_folder_requested = Signal()
+    close_folder_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -159,10 +160,18 @@ class Sidebar(QWidget):
         head.addWidget(self.open_btn)
         lay.addLayout(head)
 
+        self.folder_row = QWidget()
+        fr = QHBoxLayout(self.folder_row)
+        fr.setContentsMargins(0, 0, 0, 0)
+        fr.setSpacing(4)
         self.folder_label = QLabel("")
         self.folder_label.setObjectName("soft")
         self.folder_label.setWordWrap(True)
-        lay.addWidget(self.folder_label)
+        fr.addWidget(self.folder_label, 1)
+        self.close_btn = chip("×", "フォルダを閉じる (Ctrl+K → F)")
+        self.close_btn.clicked.connect(self.close_folder_requested)
+        fr.addWidget(self.close_btn)
+        lay.addWidget(self.folder_row)
 
         # ファイルの一覧は、フォルダを開いたときに初めて用意する。
         # 先に作ると、裏でパソコン中のドライブを読みに行って起動が遅くなるため。
@@ -215,12 +224,17 @@ class Sidebar(QWidget):
             self.folder_label.setToolTip(folder)
             self.tree.show()
             self.empty.hide()
-            self.folder_label.show()
+            self.folder_row.show()
         else:
             self.folder = None
             self.tree.hide()
-            self.folder_label.hide()
+            self.folder_row.hide()
             self.empty.show()
+            if self.model is not None:
+                # フォルダの見張りをやめて、ファイル一覧を片付ける
+                self.tree.setModel(None)
+                self.model.deleteLater()
+                self.model = None
 
     def set_recent(self, paths):
         self.recent.clear()

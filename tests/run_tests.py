@@ -866,6 +866,32 @@ def sidebar_without_folder_is_lazy_and_safe():
 
 
 @test
+def close_folder_keeps_tabs_and_is_remembered():
+    w = new_window()
+    assert not w.a_close_folder.isEnabled(), "フォルダがないのに「閉じる」が押せる"
+    w.close_folder()  # 開いていなくても落ちない
+    os.makedirs(path("closeme"), exist_ok=True)
+    p = os.path.join(path("closeme"), "keep.txt")
+    with open(p, "w") as f:
+        f.write("k")
+    w.set_folder(path("closeme"))
+    w.open_path(p)
+    assert w.a_close_folder.isEnabled() and w.sidebar.folder_row.isVisible()
+    w.sidebar.close_btn.click()
+    assert w.sidebar.folder is None and w.sidebar.model is None, "フォルダが閉じていない"
+    assert w.sidebar.empty.isVisible() and not w.sidebar.tree.isVisible()
+    assert len(w.tabs) == 1, "フォルダを閉じたらタブまで閉じた"
+    assert not w.a_close_folder.isEnabled()
+    w.save_session()
+    close_window(w)
+    w2 = new_window(keep_session=True)
+    assert w2.sidebar.folder is None, "閉じたフォルダが次に開いたとき戻ってきた"
+    w2.set_folder(path("closeme"))  # もう一度開ける
+    assert w2.sidebar.model is not None and w2.sidebar.tree.isVisible()
+    close_window(w2)
+
+
+@test
 def missing_recent_file_is_removed():
     w = new_window()
     p = write("gone-soon.txt", b"x")

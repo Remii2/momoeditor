@@ -191,6 +191,7 @@ class MainWindow(QMainWindow):
         self.sidebar = Sidebar()
         self.sidebar.open_file.connect(self.open_path)
         self.sidebar.open_folder_requested.connect(self.open_folder_dialog)
+        self.sidebar.close_folder_requested.connect(self.close_folder)
         sl.addWidget(self.sidebar)
         self.side_panel.setMinimumWidth(180)
 
@@ -290,6 +291,7 @@ class MainWindow(QMainWindow):
         self.a_new = A("新しいタブ", lambda: self.new_tab(), ["Ctrl+N", "Ctrl+T"])
         self.a_open = A("ファイルを開く…", self.open_dialog, "Ctrl+O")
         self.a_folder = A("フォルダを開く…", self.open_folder_dialog, "Ctrl+K, Ctrl+O")
+        self.a_close_folder = A("フォルダを閉じる", self.close_folder, "Ctrl+K, F")
         self.a_save = A("保存", lambda: self.save(), "Ctrl+S")
         self.a_save_as = A("名前を付けて保存…", lambda: self.save_as(), "Ctrl+Shift+S")
         self.a_save_all = A("すべて保存", self.save_all, "Ctrl+K, S")
@@ -326,7 +328,7 @@ class MainWindow(QMainWindow):
 
         menu = make_menu("", self)
         fm = make_menu("ファイル", menu)
-        for a in (self.a_new, self.a_open, self.a_folder, None, self.a_save, self.a_save_as,
+        for a in (self.a_new, self.a_open, self.a_folder, self.a_close_folder, None, self.a_save, self.a_save_as,
                   self.a_save_all, None, self.a_close, self.a_close_all, self.a_reopen, None,
                   self.a_copy_path, self.a_reveal, None, self.a_quit):
             fm.addSeparator() if a is None else fm.addAction(a)
@@ -700,7 +702,15 @@ class MainWindow(QMainWindow):
         self.sidebar.set_folder(folder)
         if folder:
             self.set_sidebar_visible(True)
+        self.a_close_folder.setEnabled(bool(self.sidebar.folder))
         self._schedule_session()
+
+    def close_folder(self):
+        """開いているフォルダを閉じる (開いているタブはそのまま)。"""
+        if not self.sidebar.folder:
+            return
+        self.set_folder(None)
+        self.toast.show_message("フォルダを閉じました")
 
     def open_path(self, path):
         path = os.path.normpath(os.path.abspath(path))
@@ -1242,6 +1252,7 @@ class MainWindow(QMainWindow):
         folder = data.get("folder")
         if folder and os.path.isdir(folder):
             self.sidebar.set_folder(folder)
+        self.a_close_folder.setEnabled(bool(self.sidebar.folder))
         self.btn_side.setChecked(bool(self.settings.get("sidebar", True)))
         self.side_panel.setVisible(bool(self.settings.get("sidebar", True)))
 
