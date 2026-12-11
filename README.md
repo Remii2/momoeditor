@@ -48,34 +48,6 @@
 | Alt+Z | 右端で折り返す |
 | Ctrl+ホイール / Ctrl++ / Ctrl+- / Ctrl+0 | 文字の大きさ |
 
-## ソースから動かす
-
-Python 3.10 以上が必要です。
-
-```powershell
-python -m venv .venv
-.venv\Scripts\pip install -r requirements.txt
-.venv\Scripts\python -m momoeditor
-```
-
-## テスト
-
-```powershell
-.venv\Scripts\python tests\run_tests.py
-```
-
-ファイルの読み書き、色分け、編集の操作、タブ、保存、前回の続きなど、56 項目を自動で確かめます。
-
-## インストーラーを作る
-
-```powershell
-.venv\Scripts\pip install pyinstaller
-.\build.ps1
-```
-
-[Inno Setup 6](https://jrsoftware.org/isinfo.php) が入っていれば、`dist\momoeditor-setup-<バージョン>.exe` ができます。
-GitHub に `v0.1.0` のようなタグを送ると、GitHub Actions が自動でインストーラーを作り、Releases ページに置きます。
-
 ## ライセンス
 
 [MIT License](LICENSE)
