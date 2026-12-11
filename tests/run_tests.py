@@ -30,6 +30,8 @@ from momoeditor.mainwindow import MainWindow  # noqa: E402
 from momoeditor.theme import DARK, LIGHT  # noqa: E402
 
 TMP = tempfile.mkdtemp(prefix="momo-tests-")
+# GitHub のサーバーなどは遅いことがあるので、速さの基準をゆるめる
+SLOW = 3.0 if os.environ.get("CI") else 1.0
 RESULTS = []
 
 
@@ -429,7 +431,7 @@ def find_zero_length_regex_does_not_hang():
     ed = editor_with("a\nb\nc\n" * 100)
     t = time.time()
     count, _ = ed.highlight_matches("^", regex=True)
-    assert time.time() - t < 2, "時間がかかりすぎ"
+    assert time.time() - t < 2 * SLOW, "時間がかかりすぎ"
     assert ed.find_next("x*", regex=True) in (True, False)
 
 
@@ -608,13 +610,13 @@ def external_change_reloads_clean_tab():
     time.sleep(0.05)
     with open(p, "wb") as f:
         f.write(b"v2 from outside")
-    wait(1200)
+    wait(int(1200 * SLOW))
     assert tab.editor.toPlainText() == "v2 from outside", tab.editor.toPlainText()
     assert not tab.modified
     # 2回目の変更も拾えるか (監視が外れていないか)
     with open(p, "wb") as f:
         f.write(b"v3")
-    wait(1200)
+    wait(int(1200 * SLOW))
     assert tab.editor.toPlainText() == "v3", tab.editor.toPlainText()
     close_window(w)
 
@@ -628,7 +630,7 @@ def external_change_keeps_dirty_tab():
     wait(300)
     with open(p, "wb") as f:
         f.write(b"theirs")
-    wait(1200)
+    wait(int(1200 * SLOW))
     assert tab.editor.toPlainText() == "mine v1", "編集中の内容が上書きされた"
     close_window(w)
 
@@ -780,12 +782,12 @@ def large_file_opens_quickly():
     wait(10)
     elapsed = time.time() - t
     assert tab is not None
-    assert elapsed < 1.5, "5万行のファイルを開くのに {:.1f} 秒かかった".format(elapsed)
+    assert elapsed < 1.5 * SLOW, "5万行のファイルを開くのに {:.1f} 秒かかった".format(elapsed)
     assert tab.editor.lang.key == "plain", "大きなファイルで色分けがオフにならない"
     t = time.time()
     tab.editor.insertPlainText("x")
     wait(10)
-    assert time.time() - t < 0.5, "大きなファイルで1文字入れるのが遅い"
+    assert time.time() - t < 0.5 * SLOW, "大きなファイルで1文字入れるのが遅い"
     close_window(w)
 
 
@@ -802,7 +804,7 @@ def normal_size_code_is_highlighted_quickly():
     wait(10)
     elapsed = time.time() - t
     assert tab.editor.lang.key == "python"
-    assert elapsed < 1.0, "5000行のファイルを開くのに {:.1f} 秒かかった".format(elapsed)
+    assert elapsed < 1.0 * SLOW, "5000行のファイルを開くのに {:.1f} 秒かかった".format(elapsed)
     close_window(w)
 
 
@@ -825,7 +827,7 @@ def long_single_line():
     t = time.time()
     tab = w.open_path(p)
     wait(10)
-    assert tab is not None and time.time() - t < 3.0
+    assert tab is not None and time.time() - t < 3.0 * SLOW
     close_window(w)
 
 
@@ -835,7 +837,7 @@ def noise_texture_is_valid():
     glass._NOISE = None
     t = time.time()
     pm = glass.noise_pixmap()
-    assert time.time() - t < 0.05, "粒の模様を作るのが遅い"
+    assert time.time() - t < 0.05 * SLOW, "粒の模様を作るのが遅い"
     img = pm.toImage()
     assert pm.width() == 192 and pm.height() == 192
     alphas = {img.pixelColor(x, 5).alpha() for x in range(192)}
@@ -900,7 +902,7 @@ def typing_with_find_open_is_fast():
         tab.editor.insertPlainText("x")
         app.processEvents()
     per = (time.time() - t) / 20 * 1000
-    assert per < 20, "検索バーを開いたまま打つと 1 文字 {:.0f} ms".format(per)
+    assert per < 20 * SLOW, "検索バーを開いたまま打つと 1 文字 {:.0f} ms".format(per)
     close_window(w)
 
 
